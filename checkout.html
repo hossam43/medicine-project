@@ -159,6 +159,8 @@
   <div class="step" id="step4"><div class="step-num">4</div><span>Confirm</span></div>
 </div></div></div>
 
+<script src="ms-data.js"></script>
+
 <!-- STRIPE SETUP NOTE -->
 <!-- <div class="container" style="padding-top:2.4rem">
   <div class="stripe-note" id="stripeNote">
@@ -425,31 +427,15 @@ let promoDiscount = 0;           // discount amount
 // =====================================================================
 // STRIPE SETUP
 // ---------------------------------------------------------------------
-// 🔧 WHAT YOU NEED FROM STRIPE:
-//   1. A Stripe account at stripe.com
-//   2. Your Publishable Key → replace 'pk_test_YOUR_PUBLISHABLE_KEY' below
-//   3. A backend endpoint (Node.js/Python/PHP) that creates a PaymentIntent
-//      and returns the client_secret. Example endpoint:
-//
-//   POST /api/create-payment-intent
-//   Body: { amount: 4999, currency: 'usd' }  (amount in cents)
-//   Returns: { client_secret: 'pi_xxx_secret_xxx' }
-//
-//   Sample Node.js:
-//   app.post('/api/create-payment-intent', async (req, res) => {
-//     const paymentIntent = await stripe.paymentIntents.create({
-//       amount: req.body.amount,
-//       currency: 'usd',
-//       automatic_payment_methods: { enabled: true },
-//     });
-//     res.json({ client_secret: paymentIntent.client_secret });
-//   });
-//
-//   4. Replace BACKEND_URL with your server URL
+// Card payments: POST /api/payment/create-intent (the server prices the
+// cart from ms-data.js) → stripe.confirmCardPayment → POST /api/orders/confirm.
+// Test card: 4242 4242 4242 4242, any future date, any CVC.
 
 
-const API = 'http://localhost:3001/api';  // your backend URL
-// ↑ Change to your real domain when you deploy e.g. 'https://api.medishop.com/api'
+// Backend URL: local server in development; set window.MEDISHOP_API
+// before this script when the API is deployed on another domain.
+const API = window.MEDISHOP_API ||
+  (['localhost', '127.0.0.1'].includes(location.hostname) ? 'http://localhost:3001/api' : '/api');
  
 // Initialize Stripe with TEST publishable key
 // Get yours from: dashboard.stripe.com → Developers → API Keys
@@ -475,39 +461,11 @@ cardElement.on('change', e => { document.getElementById('stripe-errors').textCon
  
 
 // =====================================================================
-// !My comment
-// const STRIPE_PUBLISHABLE_KEY = 'pk_test_51TFysOC0beVkCgr8EMvRYoXA3mlZBhs3aQEgdlhJXkf96hqsWI15XLJlXn74m0z37nh1z4C8wctSvd97s0c3KPDB00cRyUjgm9'; // 🔑 Replace this
-// const BACKEND_URL = 'https://your-backend.com'; // 🌐 Replace this
-
-// let stripeInstance = null;
-// let cardElement = null;
-// let selectedPayment = 'card';
-// let promoApplied = false;
-// let discountPct = 0;
-
-// // Initialize Stripe (only if key is replaced)
-// function initStripe() {
-//   if (STRIPE_PUBLISHABLE_KEY.includes('YOUR_PUBLISHABLE_KEY')) return;
-//   try {
-//     stripeInstance = Stripe(STRIPE_PUBLISHABLE_KEY);
-//     const elements = stripeInstance.elements();
-//     cardElement = elements.create('card', {
-//       style: {
-//         base: { fontSize: '15px', fontFamily: "'DM Sans', sans-serif", color: '#0F172A', '::placeholder': { color: '#94A3B8' } },
-//         invalid: { color: '#EF4444' }
-//       }
-//     });
-//     cardElement.mount('#stripe-card-element');
-//     cardElement.on('change', e => {
-//       document.getElementById('stripe-errors').textContent = e.error ? e.error.message : '';
-//     });
-//   } catch(e) { console.log('Stripe not initialized:', e.message); }
-// }
-
-// =====================================================================
 // CART STATE
 // =====================================================================
 let cart = JSON.parse(localStorage.getItem('ms_cart') || '[]');
+// Use catalogue prices (the same source the server charges from)
+cart.forEach(item => { const p = msPriceOf(item.id); if (p != null) item.price = p; });
 
 function renderSummary() {
   const items = document.getElementById('sumItems');
@@ -861,48 +819,6 @@ async function submitPayment() {
 
 
  
-// Show success screen — ADD this function to checkout.html script
-// ! Replace it 2
-// function showOrderSuccess(order) {
-//   document.getElementById('checkoutMain').style.display = 'none';
-//   const s = document.getElementById('ckSuccess');
-//   s.style.display = 'block';
-//   document.getElementById('successOrderId').textContent  = order.id;
-//   document.getElementById('successTotal').textContent    = `$${order.total}`;
-//   document.getElementById('successEmail').textContent    = document.getElementById('email').value;
-// }
-
-
-async function processStripePayment(btn) {
-  if (!stripe || !cardElement){
-    // Demo mode — simulate payment
-    await new Promise(r => setTimeout(r, 2000));
-    completeOrder();
-    return;
-  }
-
-  // REAL STRIPE FLOW (uncomment when backend is ready):
-  // const subtotal = cart.reduce((s,i)=>s+i.price*i.qty,0);
-  // const total = Math.round((subtotal - (promoApplied ? subtotal*discountPct : 0)) * 100);
-  // const res = await fetch(`${BACKEND_URL}/api/create-payment-intent`, {
-  //   method: 'POST', headers:{'Content-Type':'application/json'},
-  //   body: JSON.stringify({ amount: total, currency: 'usd' })
-  // });
-  // const { client_secret } = await res.json();
-  // const { error, paymentIntent } = await stripeInstance.confirmCardPayment(client_secret, {
-  //   payment_method: { card: cardElement, billing_details: {
-  //     name: `${document.getElementById('firstName').value} ${document.getElementById('lastName').value}`,
-  //     email: document.getElementById('email').value,
-  //   }}
-  // });
-  // if (error) throw new Error(error.message);
-  // if (paymentIntent.status === 'succeeded') { completeOrder(); }
-
-  // Demo mode for now:
-  await new Promise(r => setTimeout(r, 2000));
-  completeOrder();
-}
-
 function completeOrder() {
   // Generate order number
   const orderNum = 'MS-' + Date.now().toString().slice(-6);

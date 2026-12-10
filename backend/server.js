@@ -7,7 +7,44 @@ const express    = require('express');
 const cors       = require('cors');
 const bcrypt     = require('bcryptjs');
 const jwt        = require('jsonwebtoken');
+const path       = require('path');
+const { msPriceOf } = require(path.join(__dirname, '..', 'ms-data.js'));
+
+// Fail fast with a clear message instead of a 500 on the first login
+const REQUIRED_ENV = ['STRIPE_SECRET_KEY', 'JWT_SECRET'];
+const missing = REQUIRED_ENV.filter(k => !process.env[k]);
+if (missing.length) {
+  console.error(`❌ Missing environment variables: ${missing.join(', ')}\n   Copy backend/.env.example to backend/.env and fill them in.`);
+  process.exit(1);
+}
+
 const stripe     = require('stripe')(process.env.STRIPE_SECRET_KEY);
+
+// One coupon table for both validation and charging
+// (the checkout page offers HEALTH10, MEDISHOP and WELCOME20)
+const COUPONS = {
+  HEALTH10:  { discount: 10, type: 'percent', description: '10% off your order' },
+  MEDISHOP:  { discount: 15, type: 'percent', description: '15% off your order' },
+  WELCOME20: { discount: 20, type: 'percent', description: '20% off your first order' },
+};
+const findCoupon = (code) => COUPONS[String(code || '').trim().toUpperCase()] || null;
+
+/**
+ * Price the cart on the server from the product catalogue.
+ * Only `id` and `qty` are read from the client — never the price.
+ */
+function priceCart(items) {
+  if (!Array.isArray(items) || !items.length) throw new Error('No items in cart');
+  const lines = items.map(({ id, qty }) => {
+    const unit = msPriceOf(Number(id));
+    const quantity = Math.floor(Number(qty));
+    if (unit == null) throw new Error(`Unknown product: ${id}`);
+    if (!Number.isFinite(quantity) || quantity < 1 || quantity > 99) throw new Error(`Invalid quantity for product ${id}`);
+    return { id: Number(id), qty: quantity, unitPrice: unit, lineTotal: unit * quantity };
+  });
+  const subtotal = lines.reduce((sum, l) => sum + l.lineTotal, 0);
+  return { lines, subtotal };
+}
 
 const app  = express();
 const PORT = process.env.PORT || 3001;
@@ -16,10 +53,10 @@ const PORT = process.env.PORT || 3001;
 // Raw body needed for Stripe webhooks (must come BEFORE express.json())
 app.use('/api/webhook', express.raw({ type: 'application/json' }));
 app.use(express.json());
+// Set CORS_ORIGIN=https://your-site.netlify.app in production (comma-separated list allowed)
+const allowedOrigins = (process.env.CORS_ORIGIN || '').split(',').map(o => o.trim()).filter(Boolean);
 app.use(cors({
-  origin: function(origin, callback) {
-    callback(null, true); // allow all origins
-  },
+  origin: allowedOrigins.length ? allowedOrigins : true,
   credentials: true
 }));
 
@@ -53,7 +90,6 @@ app.get('/api/health', (req, res) => {
     status: 'ok',
     message: 'MediShop backend running',
     stripe_mode: process.env.STRIPE_SECRET_KEY?.startsWith('sk_test') ? 'TEST ✅' : 'LIVE ⚠️',
-    users: USERS.length,
     orders: ORDERS.length
   });
 });
@@ -127,7 +163,7 @@ app.post('/api/auth/login', async (req, res) => {
       return res.status(400).json({ error: 'Email and password are required' });
     }
 
-    const user = USERS.find(u => u.email.toLowerCase() === email.toLowerCase());
+    const user = email && USERS.find(u => u.email.toLowerCase() === String(email).toLowerCase());
     if (!user) {
       return res.status(401).json({ error: 'Invalid email or password' });
     }
@@ -177,7 +213,7 @@ app.get('/api/auth/profile', authMiddleware, (req, res) => {
     loyaltyPoints: user.loyaltyPoints,
     tier: user.tier,
     createdAt: user.createdAt,
-    orders: ORDERS.filter(o => o.userId === user.id)
+    orders: ORDERS.filter(o => o.email && o.email.toLowerCase() === user.email)
   });
 });
 
@@ -212,20 +248,22 @@ app.put('/api/auth/profile', authMiddleware, async (req, res) => {
 // Called by checkout.html before showing the card form
 app.post('/api/payment/create-intent', async (req, res) => {
   try {
-    const { items, currency = 'usd', coupon } = req.body;
+    const { items, coupon } = req.body;
 
-    if (!items || !items.length) {
-      return res.status(400).json({ error: 'No items in cart' });
+    // Calculate total on the server from the catalogue (never trust client prices)
+    let lines, subtotal;
+    try {
+      ({ lines, subtotal } = priceCart(items));
+    } catch (e) {
+      return res.status(400).json({ error: e.message });
     }
 
-    // Calculate total on server (never trust client total)
-    let total = items.reduce((sum, item) => sum + (item.price * item.qty), 0);
-
-    // Apply coupon
+    let total = subtotal;
     let discount = 0;
-    if (coupon === 'HEALTH10') {
-      discount = Math.round(total * 0.10 * 100) / 100;
-      total = total - discount;
+    const promo = findCoupon(coupon);
+    if (promo && promo.type === 'percent') {
+      discount = Math.round(subtotal * promo.discount) / 100;
+      total = subtotal - discount;
     }
 
     // Stripe amount is in cents (smallest currency unit)
@@ -238,11 +276,11 @@ app.post('/api/payment/create-intent', async (req, res) => {
     // Create PaymentIntent in TEST mode
     const paymentIntent = await stripe.paymentIntents.create({
       amount,
-      currency,
+      currency: 'usd',
       automatic_payment_methods: { enabled: true },
       metadata: {
-        items: JSON.stringify(items.map(i => ({ id: i.id, name: i.name, qty: i.qty }))),
-        coupon: coupon || 'none',
+        items: JSON.stringify(lines.map(l => ({ id: l.id, qty: l.qty }))),
+        coupon: promo ? String(coupon).toUpperCase() : 'none',
         discount: discount.toFixed(2),
         source: 'medishop_test'
       }
@@ -275,6 +313,13 @@ app.post('/api/orders/confirm', async (req, res) => {
       return res.status(400).json({
         error: `Payment not confirmed. Status: ${paymentIntent.status}`
       });
+    }
+
+    // Idempotent: confirming the same payment twice must not create a second
+    // order or award loyalty points twice
+    const existing = ORDERS.find(o => o.paymentIntentId === paymentIntentId);
+    if (existing) {
+      return res.json({ message: 'Order already confirmed', order: existing });
     }
 
     // Create order
@@ -327,15 +372,20 @@ app.post('/api/orders/confirm', async (req, res) => {
   }
 });
 
-// ── GET ALL ORDERS (admin/debug view) ─────────────────────────────────
-app.get('/api/orders', (req, res) => {
-  res.json({ total: ORDERS.length, orders: ORDERS });
+// ── MY ORDERS ─────────────────────────────────────────────────────────
+// Orders contain names, phone numbers and addresses, so they are only
+// returned to the signed-in customer who placed them.
+const ownsOrder = (req, order) => order.email && order.email.toLowerCase() === req.user.email.toLowerCase();
+
+app.get('/api/orders', authMiddleware, (req, res) => {
+  const orders = ORDERS.filter(o => ownsOrder(req, o));
+  res.json({ total: orders.length, orders });
 });
 
 // ── GET SINGLE ORDER ──────────────────────────────────────────────────
-app.get('/api/orders/:id', (req, res) => {
+app.get('/api/orders/:id', authMiddleware, (req, res) => {
   const order = ORDERS.find(o => o.id === req.params.id);
-  if (!order) return res.status(404).json({ error: 'Order not found' });
+  if (!order || !ownsOrder(req, order)) return res.status(404).json({ error: 'Order not found' });
   res.json(order);
 });
 
@@ -368,13 +418,7 @@ app.post('/api/webhook', (req, res) => {
 
 // ── COUPON VALIDATION ─────────────────────────────────────────────────
 app.post('/api/coupon/validate', (req, res) => {
-  const { code } = req.body;
-  const coupons = {
-    'HEALTH10': { discount: 10, type: 'percent', description: '10% off your order' },
-    'MEDISHOP20': { discount: 20, type: 'percent', description: '20% off your order' },
-    'FREESHIP': { discount: 0, type: 'free_shipping', description: 'Free express shipping' },
-  };
-  const coupon = coupons[code?.toUpperCase()];
+  const coupon = findCoupon(req.body.code);
   if (!coupon) return res.status(404).json({ valid: false, error: 'Invalid coupon code' });
   res.json({ valid: true, ...coupon });
 });

@@ -1,3 +1,4 @@
-.gitignore
-Editing
-0100.png
+node_modules/
+.env
+*.log
+.DS_Store
