@@ -94,19 +94,18 @@ MediShop is a full-stack e-commerce web application built for the Egyptian medic
 
 ```
 medicine-project/
-├── frontend/
-│   ├── index.html          # Home — product catalog
-│   ├── checkout.html       # Multi-step checkout + Stripe
-│   ├── account.html        # Login / Register / Dashboard
-│   ├── articles.html       # Health articles
-│   ├── ms-shared.css       # Global design system (CSS variables, components)
-│   └── ms-data.js          # Shared helpers (cart, wishlist, localStorage)
+├── index.html              # Home — product catalog
+├── checkout.html           # Multi-step checkout + Stripe
+├── account.html            # Login / Register / Dashboard
+├── articles.html           # Health articles
+├── ms-shared.css           # Global design system (CSS variables, components)
+├── ms-data.js              # Product catalogue + shared helpers — also used by the backend for pricing
+├── assets/
 │
 ├── backend/
 │   ├── server.js           # Express API server
-│   ├── .env                # ⚠️ NOT committed — see below
-│   ├── package.json
-│   └── node_modules/
+│   ├── .env.example        # copy to .env (never committed)
+│   └── package.json
 │
 └── README.md
 ```
@@ -167,19 +166,19 @@ Then visit `http://127.0.0.1:5500`
 
 ## 🔑 Environment Variables
 
-Create a `.env` file in the `backend/` folder. **Never commit this file.**
+Copy `backend/.env.example` to `backend/.env`. **Never commit this file.** The server refuses to start if `STRIPE_SECRET_KEY` or `JWT_SECRET` is missing.
 
 ```env
 # ── Stripe (get from dashboard.stripe.com/test/apikeys) ──
 STRIPE_SECRET_KEY=sk_test_YOUR_SECRET_KEY_HERE
-STRIPE_PUBLISHABLE_KEY=pk_test_YOUR_PUBLISHABLE_KEY_HERE
-STRIPE_WEBHOOK_SECRET=whsec_YOUR_WEBHOOK_SECRET_HERE
+STRIPE_WEBHOOK_SECRET=whsec_YOUR_WEBHOOK_SECRET_HERE   # optional
 
 # ── JWT (any long random string) ──
 JWT_SECRET=your_super_secret_jwt_key_change_this
 
 # ── Server ──
 PORT=3001
+CORS_ORIGIN=https://your-site.netlify.app   # optional, comma-separated
 ```
 
 > ⚠️ The `.env` file is listed in `.gitignore` and must never be pushed to GitHub.
@@ -242,16 +241,16 @@ Base URL: `http://localhost:3001/api`
 
 ### Orders
 
-| Method | Endpoint | Description |
-|--------|----------|-------------|
-| `GET` | `/orders` | List all orders (debug) |
-| `GET` | `/orders/:id` | Get single order |
+| Method | Endpoint | Description | Auth |
+|--------|----------|-------------|------|
+| `GET` | `/orders` | The signed-in customer's orders | Bearer token |
+| `GET` | `/orders/:id` | One of your orders | Bearer token |
 
 ### Health
 
 ```bash
 GET /api/health
-# Returns server status, Stripe mode, user/order counts
+# Returns server status and Stripe mode
 ```
 
 ---
@@ -277,11 +276,11 @@ GET /api/health
 
 ### Frontend (Vercel / Netlify / GitHub Pages)
 
-1. Update `const API` in `checkout.html` and `account.html` to your live backend URL:
-```javascript
-const API = 'https://your-backend.up.railway.app/api';
+1. On `localhost` the pages call `http://localhost:3001/api`; elsewhere they call `/api` on the same domain. If your API lives on another domain, define it before the page scripts:
+```html
+<script>window.MEDISHOP_API = 'https://your-backend.up.railway.app/api';</script>
 ```
-2. Deploy the frontend folder
+2. Deploy the repo root (the backend reads `ms-data.js` from the parent folder, so deploy the whole repo to the backend host too)
 
 ### ⚠️ Important: Switch to a Real Database
 
@@ -297,9 +296,13 @@ The current backend uses **in-memory storage** — all users and orders are lost
 
 - ✅ Passwords hashed with **bcrypt** (10 salt rounds)
 - ✅ Auth via **JWT** tokens (7-day expiry)
-- ✅ Order totals calculated **server-side** (never trust client)
+- ✅ Order totals calculated **server-side from the product catalogue**: only product `id` and `qty` are read from the client, never prices
+- ✅ Coupons validated and applied from one server-side table
+- ✅ Order confirmation is idempotent (no duplicate orders or loyalty points)
+- ✅ Order data (names, phones, addresses) only returned to the signed-in owner
+- ✅ Stripe webhook signature verified when `STRIPE_WEBHOOK_SECRET` is set
 - ✅ Stripe payment verified server-side before order confirmation
-- ✅ CORS configured for frontend origins
+- ✅ CORS restricted to `CORS_ORIGIN` in production
 - ⚠️ `.env` must never be committed to version control
 - ⚠️ Rotate your Stripe keys if they were ever exposed in a commit
 - ⚠️ In-memory DB resets on server restart — add a real DB before production

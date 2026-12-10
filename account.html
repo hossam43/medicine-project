@@ -943,7 +943,8 @@
 <script src="ms-data.js"></script>
 <script>
 // ── Backend URL ───────────────────────────────────────────────────
-const API = 'http://localhost:3001/api';
+const API = window.MEDISHOP_API ||
+  (['localhost', '127.0.0.1'].includes(location.hostname) ? 'http://localhost:3001/api' : '/api');
 
 // ── State ─────────────────────────────────────────────────────────
 let currentUser = msGetUser();

@@ -279,10 +279,22 @@ function msSave(k,v)    { try{ localStorage.setItem(k, JSON.stringify(v)); }catc
 function msCartCount()  { return msGetCart().reduce((s,i)=>s+i.qty,0); }
 function msCartTotal()  { return msGetCart().reduce((s,i)=>s+i.price*i.qty,0); }
 
+// Single source of truth for prices — the backend uses this same function,
+// so the price shown in the cart is exactly the price charged.
+// Flash-deal price wins while the deal is listed.
+function msPriceOf(id){
+  const flash=MS_FLASH.find(p=>p.id===id);
+  if(flash) return flash.price;
+  const product=MS_PRODUCTS.find(p=>p.id===id);
+  return product ? product.price : null;
+}
+
 function msAddToCart(id,name,price,image){
   let c=msGetCart();
+  const canonical=msPriceOf(id);
+  if(canonical!=null) price=canonical;
   const ex=c.find(i=>i.id===id);
-  if(ex) ex.qty++; else c.push({id,name,price,image,qty:1});
+  if(ex){ ex.qty++; ex.price=price; } else c.push({id,name,price,image,qty:1});
   msSave('ms_cart',c);
   return c;
 }
@@ -319,4 +331,9 @@ function msUpdateCartBadge(badgeId='msCartBadge'){
 
 function msStars(rating){
   return [1,2,3,4,5].map(i=>`<i class="${i<=Math.floor(rating)?'fas':'far'} fa-star"></i>`).join('');
+}
+
+// Allow the Node backend to `require()` the same catalogue
+if (typeof module !== 'undefined' && module.exports) {
+  module.exports = { MS_PRODUCTS, MS_FLASH, msPriceOf };
 }
